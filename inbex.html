@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>蛋仔跑酷小遊戲</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* 使用 Inter 字體 */
+        body { font-family: 'Inter', sans-serif; background-color: #f0f4f8; }
+        /* 讓 Canvas 居中顯示並佔滿容器寬度 */
+        #gameCanvas {
+            border: 4px solid #f97316; /* 橙色邊框 */
+            background-color: #e0f2f7; /* 淺藍色背景，模擬天空 */
+            border-radius: 1rem;
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.1);
+        }
+        .control-btn {
+            @apply px-6 py-4 rounded-full font-bold text-white shadow-lg transition transform hover:scale-105 active:scale-95;
+            min-width: 80px;
+            touch-action: manipulation; /* 提高觸控反應速度 */
+        }
+    </style>
+</head>
+<body class="p-4 flex flex-col items-center min-h-screen">
+
+    <h1 class="text-3xl font-extrabold text-orange-500 mb-6 mt-4">🥚 蛋仔跑酷挑戰 🥚</h1>
+    <p class="text-gray-600 mb-4 text-center">控制可愛的小蛋仔跳過障礙物！</p>
+
+    <!-- 遊戲區域 (已將最大寬度設為 max-w-6xl，使其最大化) --><div id="gameContainer" class="w-full max-w-6xl">
+        <canvas id="gameCanvas" width="500" height="300"></canvas>
+    </div>
+
+    <!-- 遊戲控制按鈕 (用於行動裝置和觸控) --><div class="mt-8 w-full max-w-6xl flex justify-between items-end">
+        <div class="flex space-x-4">
+            <button id="btnLeft" class="control-btn bg-blue-500 hover:bg-blue-600">
+                <span class="text-2xl">◀</span>
+            </button>
+            <button id="btnRight" class="control-btn bg-blue-500 hover:bg-blue-600">
+                <span class="text-2xl">▶</span>
+            </button>
+        </div>
+        <button id="btnJump" class="control-btn bg-green-500 hover:bg-green-600 text-xl w-32 h-16">
+            跳躍 (Jump)
+        </button>
+    </div>
+    
+    <!-- 遊戲狀態/分數顯示 (新增了重新開始按鈕) --><div class="mt-6 text-center text-xl font-semibold text-gray-700">
+        <p>分數: <span id="scoreDisplay" class="text-orange-600">0</span></p>
+        <div id="gameOverOverlay" class="mt-2 text-red-500 font-bold hidden">
+            <p class="text-2xl mb-4">遊戲結束！</p>
+            <button id="btnRestart" class="control-btn bg-red-500 hover:bg-red-600 mt-3 text-lg">
+                重新開始 (Restart)
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // 設定 Firebase 相關變數（如果需要多人連線，這裡會初始化 Firestore）
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'eggy-runner';
+        
+        // --- 遊戲設定與變數 ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        let gameWidth = canvas.width;
+        let gameHeight = canvas.height;
+        let groundY = gameHeight - 30;
+
+        // 新增的元素參考
+        const gameOverOverlay = document.getElementById('gameOverOverlay');
+        const btnRestart = document.getElementById('btnRestart');
+        
+        // --- 玩家 (Eggy) 物件 ---
+        const player = {
+            x: 50,
+            y: groundY - 30, // 初始高度略高於地面，避免陷入
+            width: 30,
+            height: 30,
+            dx: 0,
+            dy: 0,
+            isGrounded: true,
+            color: '#fcd34d', // 亮黃色
+            draw() {
+                ctx.save(); // 保存目前的繪圖狀態
+                ctx.translate(this.x + this.width / 2, this.y + this.height / 2); // 移動原點到蛋仔中心
+                
+                // 根據速度和跳躍狀態進行一些Q彈的縮放
+                let scaleY = 1;
+                let scaleX = 1;
+                if (!this.isGrounded && this.dy < 0) { // 上升時略微拉伸
+                    scaleY = 1.1;
+                    scaleX = 0.9;
+                } else if (!this.isGrounded && this.dy > 0) { // 下落時略微壓扁
+                    scaleY = 0.9;
+                    scaleX = 1.1;
+                } else if (this.isGrounded && (movingLeft || movingRight)) { // 跑動時略微壓扁
+                     scaleY = 0.95;
+                     scaleX = 1.05;
+                }
+                
+                // 更柔和的形狀，繪製蛋仔主體 (一個橢圓)
+                ctx.beginPath();
+                ctx.ellipse(0, 0, this.width / 2 * scaleX, this.height / 2 * scaleY, 0, 0, Math.PI * 2);
+                
+                // 漸層顏色讓它更立體
+                const gradient = ctx.createLinearGradient(-this.width / 2, -this.height / 2, this.width / 2, this.height / 2);
+                gradient.addColorStop(0, '#ffe082'); // 淺黃色
+                gradient.addColorStop(1, '#ffc107'); // 深黃色
+                ctx.fillStyle = gradient;
+                ctx.fill();
+                ctx.closePath();
+
+                // 畫出小臉蛋和眼睛
+                ctx.fillStyle = '#fff'; // 眼睛顏色 (白色)
+                // 左眼
+                ctx.beginPath();
+                ctx.arc(-this.width * 0.15, -this.height * 0.1, this.width * 0.1, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.closePath();
+                // 右眼
+                ctx.beginPath();
+                ctx.arc(this.width * 0.15, -this.height * 0.1, this.width * 0.1, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.closePath();
+
+                ctx.fillStyle = '#212121'; // 瞳孔顏色 (深色)
+                // 左瞳孔
+                ctx.beginPath();
+                ctx.arc(-this.width * 0.15 + this.dx * 0.05, -this.height * 0.1, this.width * 0.05, 0, Math.PI * 2); // 瞳孔隨方向略微移動
+                ctx.fill();
+                ctx.closePath();
+                // 右瞳孔
+                ctx.beginPath();
+                ctx.arc(this.width * 0.15 + this.dx * 0.05, -this.height * 0.1, this.width * 0.05, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.closePath();
+
+                // 腮紅
+                ctx.fillStyle = 'rgba(255, 192, 203, 0.7)'; // 粉紅色半透明
+                ctx.beginPath();
+                ctx.ellipse(-this.width * 0.25, this.height * 0.1, this.width * 0.1, this.height * 0.05, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.closePath();
+                ctx.beginPath();
+                ctx.ellipse(this.width * 0.25, this.height * 0.1, this.width * 0.1, this.height * 0.05, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.closePath();
+
+
+                // 陰影 (讓蛋仔看起來更 Q 彈)
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.1)';
+                ctx.beginPath();
+                ctx.ellipse(0, this.height / 2 * scaleY + 5, this.width / 2 * 0.8 * scaleX, 5, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.closePath();
+
+                ctx.restore(); // 恢復之前的繪圖狀態
+            },
+            update() {
+                // 1. 應用重力
+                this.dy += gravity;
+                this.y += this.dy;
+
+                // 2. 應用水平移動 (模擬摩擦力)
+                this.x += this.dx;
+                this.dx *= 0.85; // 摩擦力
+
+                // 3. 邊界檢查 (防止蛋仔跑出左/右邊界)
+                if (this.x < 0) this.x = 0;
+                if (this.x + this.width > gameWidth) this.x = gameWidth - this.width;
+
+                // 4. 地面碰撞
+                if (this.y + this.height >= groundY) {
+                    this.y = groundY - this.height; // 鎖定在地面上
+                    this.dy = 0;
+                    this.isGrounded = true;
+                } else {
+                    this.isGrounded = false;
+                }
+            },
+            jump() {
+                if (this.isGrounded) {
+                    this.dy = -jumpStrength;
+                    this.isGrounded = false;
+                }
+            }
+        };
+
+
+        // 確保 Canvas 在不同尺寸下響應
+        const resizeCanvas = () => {
+            const container = document.getElementById('gameContainer');
+            // 保持一個合理的寬高比
+            canvas.width = container.clientWidth;
+            // 增加最大高度限制，讓遊戲可以顯示得更大 (從 500 增加到 700)
+            canvas.height = Math.min(container.clientWidth * 0.6, 700); 
+            gameHeight = canvas.height;
+            gameWidth = canvas.width;
+            
+            // 調整地面 Y 座標
+            groundY = gameHeight - 30;
+
+            // 調整玩家初始位置 
+            player.y = groundY - player.height;
+        };
+
+
+        let gameLoopId;
+        let gameOver = false;
+        let score = 0;
+        const speed = 4;
+        const gravity = 0.5;
+        const jumpStrength = 10;
+        // const messageDisplay = document.getElementById('messageDisplay'); // 不再使用這個ID
+        const scoreDisplay = document.getElementById('scoreDisplay');
+        
+        // --- 障礙物物件 ---
+        let obstacles = [];
+        let obstacleSpawnRate = 120; // 每 120 幀生成一個障礙物
+        let frameCount = 0;
+
+        class Obstacle {
+            constructor(x, y, width, height, color) {
+                this.x = x;
+                this.y = y;
+                this.width = width;
+                this.height = height;
+                this.color = color;
+                this.speed = speed;
+            }
+
+            draw() {
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x, this.y, this.width, this.height);
+            }
+
+            update() {
+                this.x -= this.speed;
+            }
+        }
+
+        function spawnObstacle() {
+            // 隨機生成障礙物寬度 (20 到 40)
+            const obsWidth = 20 + Math.random() * 20; 
+            // 隨機生成障礙物高度 (20 到 60)
+            const obsHeight = 20 + Math.random() * 40; 
+            const obsY = groundY - obsHeight;
+            const obsX = gameWidth;
+
+            const newObs = new Obstacle(
+                obsX,
+                obsY,
+                obsWidth,
+                obsHeight,
+                `#${Math.floor(Math.random()*16777215).toString(16)}` // 隨機顏色
+            );
+            obstacles.push(newObs);
+        }
+
+        // --- 碰撞檢測 (AABB) ---
+        function checkCollision(player, obstacle) {
+            // 由於玩家現在是橢圓，這裡的碰撞檢測會稍微簡化
+            // 仍使用 AABB (Axis-Aligned Bounding Box) 檢測
+            // 實際蛋仔遊戲的碰撞可能更複雜，但對於簡單跑酷足夠
+            return (
+                player.x < obstacle.x + obstacle.width &&
+                player.x + player.width > obstacle.x &&
+                player.y < obstacle.y + obstacle.height &&
+                player.y + player.height > obstacle.y
+            );
+        }
+
+        // --- 繪圖函數 ---
+        function draw() {
+            // 清除畫布
+            ctx.clearRect(0, 0, gameWidth, gameHeight);
+
+            // 繪製地面 (底部)
+            ctx.fillStyle = '#4caf50'; // 綠色
+            ctx.fillRect(0, groundY, gameWidth, gameHeight - groundY);
+
+            // 繪製玩家 (小蛋仔)
+            player.draw();
+
+            // 繪製障礙物
+            obstacles.forEach(obs => obs.draw());
+        }
+
+        // --- 遊戲主循環 ---
+        function gameLoop() {
+            if (gameOver) return;
+
+            // 1. 更新玩家狀態
+            player.update();
+
+            // 2. 障礙物生成與更新
+            frameCount++;
+            // 讓難度隨分數略微增加
+            let dynamicSpawnRate = Math.max(70, obstacleSpawnRate - Math.floor(score / 5)); 
+            if (frameCount % dynamicSpawnRate === 0) {
+                spawnObstacle();
+            }
+
+            // 清理已通過的障礙物並更新
+            obstacles = obstacles.filter(obs => {
+                obs.update();
+                
+                // 檢查碰撞
+                if (checkCollision(player, obs)) {
+                    // 碰撞，遊戲結束
+                    endGame();
+                    return false;
+                }
+
+                // 如果障礙物移出螢幕左側，計分並移除
+                if (obs.x + obs.width < 0) {
+                    score++;
+                    scoreDisplay.textContent = score;
+                    return false; // 移除
+                }
+                
+                return true; // 保留
+            });
+            
+            // 3. 繪圖
+            draw();
+
+            // 4. 循環
+            gameLoopId = requestAnimationFrame(gameLoop);
+        }
+
+        // --- 遊戲結束 ---
+        function endGame() {
+            gameOver = true;
+            cancelAnimationFrame(gameLoopId);
+            gameOverOverlay.classList.remove('hidden'); // 顯示遊戲結束畫面
+            detachControls(); // 移除所有控制事件
+        }
+
+        // --- 遊戲重新啟動 ---
+        function restartGame() {
+            // 1. 重設遊戲狀態
+            gameOver = false;
+            score = 0;
+            frameCount = 0;
+            obstacles = [];
+            scoreDisplay.textContent = score;
+            gameOverOverlay.classList.add('hidden'); // 隱藏遊戲結束訊息
+
+            // 2. 重設玩家位置
+            resizeCanvas(); // 重新計算地面位置
+            player.x = 50;
+            player.y = groundY - player.height;
+            player.dx = 0;
+            player.dy = 0;
+            player.isGrounded = true;
+
+            // 3. 重新綁定控制事件
+            attachControls(); 
+
+            // 4. 啟動遊戲循環
+            gameLoop();
+        }
+
+
+        // --- 控制邏輯 ---
+        
+        let movingLeft = false;
+        let movingRight = false;
+
+        function updatePlayerMovement() {
+            player.dx = 0;
+            if (movingLeft) player.dx = -speed;
+            if (movingRight) player.dx = speed;
+        }
+
+        // 鍵盤控制 (桌面)
+        const handleKeyDown = (e) => {
+            if (gameOver) return;
+            switch (e.key) {
+                case 'ArrowLeft':
+                case 'a':
+                    movingLeft = true;
+                    e.preventDefault();
+                    break;
+                case 'ArrowRight':
+                case 'd':
+                    movingRight = true;
+                    e.preventDefault();
+                    break;
+                case ' ':
+                case 'ArrowUp':
+                case 'w':
+                    player.jump();
+                    e.preventDefault();
+                    break;
+            }
+            updatePlayerMovement();
+        };
+
+        const handleKeyUp = (e) => {
+            if (gameOver) return;
+            switch (e.key) {
+                case 'ArrowLeft':
+                case 'a':
+                    movingLeft = false;
+                    break;
+                case 'ArrowRight':
+                case 'd':
+                    movingRight = false;
+                    break;
+            }
+            updatePlayerMovement();
+        };
+
+        // 觸控控制 (行動裝置)
+        const startMoveLeft = (e) => {
+            e.preventDefault();
+            movingLeft = true;
+            updatePlayerMovement();
+        };
+        const startMoveRight = (e) => {
+            e.preventDefault();
+            movingRight = true;
+            updatePlayerMovement();
+        };
+        const stopMove = (e) => {
+            e.preventDefault();
+            movingLeft = false;
+            movingRight = false;
+            updatePlayerMovement();
+        };
+        const handleJump = (e) => {
+            e.preventDefault();
+            player.jump();
+        };
+        
+        // --- 集中綁定控制事件 ---
+        function attachControls() {
+            // 鍵盤控制
+            document.addEventListener('keydown', handleKeyDown);
+            document.addEventListener('keyup', handleKeyUp);
+            
+            // 觸控/滑鼠控制
+            document.getElementById('btnLeft').addEventListener('touchstart', startMoveLeft);
+            document.getElementById('btnLeft').addEventListener('touchend', stopMove);
+            document.getElementById('btnRight').addEventListener('touchstart', startMoveRight);
+            document.getElementById('btnRight').addEventListener('touchend', stopMove);
+            document.getElementById('btnJump').addEventListener('touchstart', handleJump);
+            
+            document.getElementById('btnLeft').addEventListener('mousedown', startMoveLeft);
+            document.getElementById('btnLeft').addEventListener('mouseup', stopMove);
+            document.getElementById('btnRight').addEventListener('mousedown', startMoveRight);
+            document.getElementById('btnRight').addEventListener('mouseup', stopMove);
+            document.getElementById('btnJump').addEventListener('mousedown', handleJump);
+            document.getElementById('btnLeft').addEventListener('mouseleave', stopMove);
+            document.getElementById('btnRight').addEventListener('mouseleave', stopMove);
+        }
+
+        // --- 集中移除控制事件 ---
+        function detachControls() {
+            document.removeEventListener('keydown', handleKeyDown);
+            document.removeEventListener('keyup', handleKeyUp);
+
+            document.getElementById('btnLeft').removeEventListener('touchstart', startMoveLeft);
+            document.getElementById('btnLeft').removeEventListener('touchend', stopMove);
+            document.getElementById('btnRight').removeEventListener('touchstart', startMoveRight);
+            document.getElementById('btnRight').removeEventListener('touchend', stopMove);
+            document.getElementById('btnJump').removeEventListener('touchstart', handleJump);
+
+            document.getElementById('btnLeft').removeEventListener('mousedown', startMoveLeft);
+            document.getElementById('btnLeft').removeEventListener('mouseup', stopMove);
+            document.getElementById('btnRight').removeEventListener('mousedown', startMoveRight);
+            document.getElementById('btnRight').removeEventListener('mouseup', stopMove);
+            document.getElementById('btnJump').removeEventListener('mousedown', handleJump);
+            document.getElementById('btnLeft').removeEventListener('mouseleave', stopMove);
+            document.getElementById('btnRight').removeEventListener('mouseleave', stopMove);
+        }
+
+
+        // --- 啟動遊戲 ---
+        window.onload = function () {
+            // 將所有初始化呼叫移到這裡，確保物件已準備就緒
+            window.addEventListener('resize', resizeCanvas);
+            resizeCanvas(); 
+            
+            // 綁定遊戲控制和重新開始按鈕
+            attachControls(); 
+            btnRestart.addEventListener('click', restartGame);
+            btnRestart.addEventListener('touchstart', restartGame); // 支援觸控重新開始
+            
+            // 確保重力在遊戲開始前就生效
+            player.update();
+            
+            // 啟動遊戲循環
+            gameLoop();
+        }
+
+    </script>
+</body>
+</html>
